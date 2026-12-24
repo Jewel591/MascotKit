@@ -221,6 +221,27 @@ enum MascotEngine {
         return pose
     }
 
+    // MARK: - 移动
+
+    /// 角色随视图移动时的倾斜与视线。
+    struct Heading: Equatable, Sendable {
+        /// 身体倒向前进方向的角度
+        var lean: Double = 0
+        /// 脸转向前进方向：左右、俯仰
+        var look: Vec2 = .zero
+
+        static let none = Heading()
+    }
+
+    /// 由视图自身的移动速度换算朝向。`velocity` 的单位是每秒移动几个视图边长，角色大小不同时姿态一致。
+    static func heading(velocity: Vec2) -> Heading {
+        func clamp(_ value: Double, _ limit: Double) -> Double { min(limit, max(-limit, value)) }
+        return Heading(
+            lean: clamp(velocity.x * 2.1, 18),
+            look: Vec2(x: clamp(velocity.x * 4.4, 34), y: clamp(velocity.y * 3.2, 22))
+        )
+    }
+
     // MARK: - 状态切换
 
     /// 从 `origin` 过渡到 `target`。数值量插值；表情与附属部件直接取新状态。
@@ -273,43 +294,78 @@ enum MascotEngine {
 
 /// 一次播放：当前状态、它开始的时刻，以及被打断时的姿势（用于过渡）。
 struct MascotPlayback: Equatable, Sendable {
-    /// 状态切换时数值量的过渡时长
+    /// 状态切换、停下与恢复时数值量的过渡时长
     static let blendDuration = 0.2
 
     var state: MascotState
     var start: Double
     var origin: MascotPose?
+    /// 从 `origin` 开始过渡的时刻。换状态时等于 `start`；停下与恢复不重置播放进度，只重新过渡
+    var blendStart: Double
+    /// 停到静态姿势的时刻，播放中为空。静止的这段时间不计入播放进度
+    var stoppedAt: Double?
+    var isStill: Bool { stoppedAt != nil }
     /// 自然眨眼与呼吸的时间偏移。每个视图取一个不同的值，同屏多个角色才不会齐刷刷地眨眼；换状态时保持不变。
     var autonomyPhase: Double
 
     init(state: MascotState, start: Double, autonomyPhase: Double = 0) {
         self.state = state
         self.start = start
+        self.blendStart = start
         self.autonomyPhase = autonomyPhase
     }
 
-    /// `time` 时刻的姿势。`time` 是绝对时间（秒）。
-    func pose(at time: Double, character: CharacterSpec, motion: MotionSpec) -> MascotPose {
-        let spec = MascotLibrary.stateSpec(state, character: character, motion: motion)
-        let elapsed = time - start
-        guard let phase = MascotEngine.phase(of: spec, clips: motion.clips, elapsed: elapsed) else {
-            return MascotPose(expression: "")
+    /// `time` 时刻的姿势。`time` 是绝对时间（秒），`heading` 只在「移动中」叠加。
+    func pose(
+        at time: Double, character: CharacterSpec, motion: MotionSpec, heading: MascotEngine.Heading = .none
+    ) -> MascotPose {
+        var pose = target(at: time, character: character, motion: motion)
+        if state == .moving, !isStill {
+            pose.rotation += heading.lean
+            pose.turn.x += heading.look.x
+            pose.turn.y += heading.look.y
         }
-        var pose = MascotEngine.pose(at: phase)
-        pose = MascotEngine.applyingAutonomy(to: pose, clip: phase.clip, absoluteTime: time + autonomyPhase)
         if let origin {
-            pose = MascotEngine.blend(from: origin, to: pose, progress: elapsed / Self.blendDuration)
+            pose = MascotEngine.blend(from: origin, to: pose, progress: (time - blendStart) / Self.blendDuration)
         }
         return pose
     }
 
+    private func target(at time: Double, character: CharacterSpec, motion: MotionSpec) -> MascotPose {
+        let spec = MascotLibrary.stateSpec(state, character: character, motion: motion)
+        if isStill { return MascotEngine.stillPose(of: spec, clips: motion.clips) }
+        guard let phase = MascotEngine.phase(of: spec, clips: motion.clips, elapsed: time - start) else {
+            return MascotPose(expression: "")
+        }
+        return MascotEngine.applyingAutonomy(
+            to: MascotEngine.pose(at: phase), clip: phase.clip, absoluteTime: time + autonomyPhase
+        )
+    }
+
     /// 换到新状态：立即打断当前片段，从当前姿势过渡到新状态，不经过待机。
     func switching(
-        to newState: MascotState, at time: Double, character: CharacterSpec, motion: MotionSpec
+        to newState: MascotState, at time: Double, character: CharacterSpec, motion: MotionSpec,
+        heading: MascotEngine.Heading = .none
     ) -> MascotPlayback {
         guard newState != state else { return self }
         var next = MascotPlayback(state: newState, start: time, autonomyPhase: autonomyPhase)
-        next.origin = pose(at: time, character: character, motion: motion)
+        // 静止时换状态，新状态从恢复播放的时刻开始，入场动作不会在静止期间过期
+        if isStill { next.stoppedAt = time }
+        next.origin = pose(at: time, character: character, motion: motion, heading: heading)
+        return next
+    }
+
+    /// 停到静态姿势，或从静态姿势接着播：都从当前姿势过渡，片段从停下的进度继续，没播完的入场接着播完。
+    func resting(
+        _ still: Bool, at time: Double, character: CharacterSpec, motion: MotionSpec,
+        heading: MascotEngine.Heading = .none
+    ) -> MascotPlayback {
+        guard still != isStill else { return self }
+        var next = self
+        next.origin = pose(at: time, character: character, motion: motion, heading: heading)
+        next.blendStart = time
+        if let stoppedAt { next.start += time - stoppedAt }
+        next.stoppedAt = still ? time : nil
         return next
     }
 }

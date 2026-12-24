@@ -98,6 +98,13 @@
     "clip": "sleep",
     "t": 2
    }
+  },
+  "moving": {
+   "loop": "idleB",
+   "still": {
+    "clip": "idleB",
+    "t": 0
+   }
   }
  },
  "clips": {

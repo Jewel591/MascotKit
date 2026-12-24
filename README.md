@@ -14,7 +14,7 @@ MascotView(.mono, state: .working)
 ## 安装
 
 ```swift
-.package(url: "https://github.com/Jewel591/MascotKit", from: "0.3.1")
+.package(url: "https://github.com/Jewel591/MascotKit", from: "0.4.0")
 ```
 
 iOS 17 / macOS 14 起，Swift 6。
@@ -34,12 +34,14 @@ iOS 17 / macOS 14 起，Swift 6。
 | `.happy` | 开心，循环 |
 | `.confused` | 没听懂：反复摇头 |
 | `.sleeping` | 睡着，循环 |
+| `.moving` | 正在从一处移到另一处，循环：身体倒向前进方向，眼睛看向前方。方向与幅度取自视图自身的移动，由宿主移动视图 |
 
 - 换状态立即打断当前动作，从当前姿势过渡到新状态。
 - 同一状态重复传入不重播。
 - Kit 不会自己换状态：`.completed`、`.failed`、`.confused` 不会回到 `.idle`，由宿主在合适的时候传入。
 - 状态是预设的，用哪些由宿主决定。
 - 开启「减弱动态效果」、App 不在前台，或运行在小组件与 Live Activity 里时，显示该状态的静态姿势。
+- 进入与离开静态姿势都用 0.2 秒过渡，恢复后从停下的进度继续播放；「减弱动态效果」直接停在静态姿势。
 
 宿主把业务状态映射成 `MascotState`；业务结果不跟随动画（例如识别失败后输入内容保留到用户重试，
 与角色播到哪一帧无关）。
@@ -49,6 +51,7 @@ iOS 17 / macOS 14 起，Swift 6。
 | 角色 | 产品 |
 |---|---|
 | `.mono` | MONO 的账本 |
+| `.towa` | Towa 的光标 |
 
 ## 数据
 

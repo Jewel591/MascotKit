@@ -393,6 +393,7 @@ private func sameNumbers(_ a: MascotPose, _ b: MascotPose, _ tolerance: Double =
         let expected: [MascotState: String] = [
             .idle: "round", .greeting: "round", .listening: "calm", .thinking: "round", .working: "calm", .waiting: "round",
             .completed: "happy", .failed: "worried", .happy: "happy", .confused: "confused", .sleeping: "sleepy",
+            .moving: "round",
         ]
         #expect(expected.count == MascotState.allCases.count)
         for state in MascotState.allCases {
@@ -401,6 +402,61 @@ private func sameNumbers(_ a: MascotPose, _ b: MascotPose, _ tolerance: Double =
             #expect(pose.expression == expected[state])
             #expect(pose.lids == 0)
         }
+    }
+
+    /// 停到静态姿势与恢复播放都从当前姿势过渡；静止的时间不计入进度，没播完的入场接着播完。
+    @Test func restingAndResumingDoNotJump() {
+        let start = 500.0
+        let playing = MascotPlayback(state: .completed, start: start)
+        let stop = start + 0.3 // 入场片段在空中
+        let resting = playing.resting(true, at: stop, character: character, motion: motion)
+        #expect(sameNumbers(
+            resting.pose(at: stop, character: character, motion: motion),
+            playing.pose(at: stop, character: character, motion: motion)
+        ))
+        let still = MascotEngine.stillPose(
+            of: MascotLibrary.stateSpec(.completed, character: character, motion: motion), clips: motion.clips
+        )
+        let settled = stop + MascotPlayback.blendDuration
+        #expect(resting.pose(at: settled, character: character, motion: motion) == still)
+        #expect(resting.pose(at: settled + 60, character: character, motion: motion) == still)
+
+        let resume = start + 40
+        let resumed = resting.resting(false, at: resume, character: character, motion: motion)
+        #expect(sameNumbers(resumed.pose(at: resume, character: character, motion: motion), still))
+        // 与一次晚开始同样久、从未停下的播放完全相同
+        let shifted = MascotPlayback(state: .completed, start: start + (resume - stop))
+        for later in [MascotPlayback.blendDuration + 0.05, 1.2, 6] {
+            #expect(sameNumbers(
+                resumed.pose(at: resume + later, character: character, motion: motion),
+                shifted.pose(at: resume + later, character: character, motion: motion)
+            ))
+        }
+        let later = resume + 1
+        #expect(resumed.resting(false, at: later, character: character, motion: motion) == resumed)
+    }
+
+    /// 静止期间换状态仍停着，画新状态的静态姿势；恢复时新状态的入场从头播。
+    @Test func switchingWhileRestingStaysStill() {
+        let resting = MascotPlayback(state: .idle, start: 0).resting(true, at: 1, character: character, motion: motion)
+        let failed = resting.switching(to: .failed, at: 5, character: character, motion: motion)
+        #expect(failed.isStill)
+        #expect(failed.pose(at: 6, character: character, motion: motion).expression == "worried")
+
+        let resumed = resting.switching(to: .completed, at: 5, character: character, motion: motion)
+            .resting(false, at: 60, character: character, motion: motion)
+        #expect(sameNumbers(
+            resumed.pose(at: 61, character: character, motion: motion),
+            MascotPlayback(state: .completed, start: 60).pose(at: 61, character: character, motion: motion)
+        ))
+    }
+
+    /// macOS 上 `Canvas` 每帧都在主线程等上一帧上屏，会拖慢宿主主线程上的其他工作，只看画面发现不了。
+    @Test func drawingAvoidsCanvas() {
+        for view in [_typeName(MascotView.Body.self), _typeName(MascotDrawing.Body.self)] {
+            #expect(view.contains("SwiftUI.") && !view.contains("Canvas"))
+        }
+        #expect(_typeName(MascotView.Body.self).contains("MascotDrawing"))
     }
 
     /// 第二只眼可以单独画；没写时两只眼相同。
@@ -424,5 +480,56 @@ private func sameNumbers(_ a: MascotPose, _ b: MascotPose, _ tolerance: Double =
         let sample = try fixture("sample-character", as: CharacterSpec.self)
         #expect(MascotLibrary.stateSpec(.idle, character: sample, motion: motion).loop == ["failedHold"])
         #expect(MascotLibrary.stateSpec(.working, character: sample, motion: motion).loop.first == "workA")
+    }
+}
+
+// MARK: - 移动
+
+@Suite struct MovementTests {
+    let motion = MascotLibrary.motion
+    let character = MascotLibrary.character(.towa)
+
+    /// 向右下移动时身体倒向右侧、脸转向右下；速度再快也不超过上限。
+    @Test func headingFollowsTheDirectionAndIsBounded() {
+        #expect(MascotEngine.heading(velocity: .zero) == .none)
+        let right = MascotEngine.heading(velocity: Vec2(x: 3, y: 2))
+        #expect(right.lean > 0 && right.look.x > 0 && right.look.y > 0)
+        let left = MascotEngine.heading(velocity: Vec2(x: -3, y: -2))
+        #expect(left.lean == -right.lean && left.look == Vec2(x: -right.look.x, y: -right.look.y))
+        let fast = MascotEngine.heading(velocity: Vec2(x: 500, y: 500))
+        #expect(fast.lean == 18 && fast.look == Vec2(x: 34, y: 22))
+    }
+
+    /// 朝向只在移动中叠加；停到别的状态时从倾斜的姿势过渡，不跳变。
+    @Test func headingAppliesOnlyWhileMoving() {
+        let heading = MascotEngine.Heading(lean: 12, look: Vec2(x: 20, y: -10))
+        let idle = MascotPlayback(state: .idle, start: 0)
+        #expect(idle.pose(at: 1, character: character, motion: motion, heading: heading)
+            == idle.pose(at: 1, character: character, motion: motion))
+        let moving = MascotPlayback(state: .moving, start: 0)
+        let plain = moving.pose(at: 1, character: character, motion: motion)
+        let leaning = moving.pose(at: 1, character: character, motion: motion, heading: heading)
+        #expect(close(leaning.rotation - plain.rotation, 12) && close(leaning.turn.x - plain.turn.x, 20))
+        let happy = moving.switching(to: .happy, at: 1, character: character, motion: motion, heading: heading)
+        #expect(sameNumbers(happy.pose(at: 1, character: character, motion: motion), leaning))
+    }
+
+    /// 速度按视图边长计算，大小不同的角色以同样的相对速度移动时姿态相同；停下后自己站直。
+    @MainActor @Test func trackerScalesWithSizeAndSettlesWhenMovementStops() {
+        func run(side: Double) -> MovementTracker {
+            let tracker = MovementTracker()
+            for frame in 0 ... 30 {
+                let time = 100 + Double(frame) / 60
+                tracker.record(CGRect(x: 4 * side * Double(frame) / 60, y: 0, width: side, height: side), at: time)
+            }
+            return tracker
+        }
+        let small = run(side: 40).heading(at: 100.5)
+        let large = run(side: 80).heading(at: 100.5)
+        #expect(small.lean > 7 && close(small.lean, large.lean, 1e-6))
+        let tracker = run(side: 40)
+        #expect(abs(tracker.heading(at: 101.2).lean) < 0.01)
+        tracker.reset()
+        #expect(tracker.heading(at: 100.5) == .none)
     }
 }
