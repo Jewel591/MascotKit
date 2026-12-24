@@ -4,6 +4,8 @@ import SwiftUI
 public enum Mascot: String, CaseIterable, Sendable {
     /// MONO 的账本
     case mono
+    /// Towa 的光标
+    case towa
 }
 
 /// 角色状态。宿主把自己的业务状态映射到这里。
@@ -33,6 +35,8 @@ public enum MascotState: String, CaseIterable, Sendable {
     case confused
     /// 睡着（长时间无操作、空状态）
     case sleeping
+    /// 正在从一处移到另一处：身体倒向前进方向，眼睛看向前方。方向与幅度取自视图自身的移动，由宿主移动视图
+    case moving
 }
 
 /// 会动的角色。
@@ -49,6 +53,9 @@ public struct MascotView: View {
     private let state: MascotState
 
     @State private var playback: MascotPlayback
+    /// 已经停稳在静态姿势，不再需要时间轴
+    @State private var settled = true
+    @State private var tracker = MovementTracker()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -61,37 +68,57 @@ public struct MascotView: View {
         ))
     }
 
+    private var animates: Bool { !reduceMotion && scenePhase == .active && !Self.isWidgetExtension }
+
     public var body: some View {
         let spec = MascotLibrary.character(character)
         let motion = MascotLibrary.motion
         Group {
-            if reduceMotion || scenePhase != .active || Self.isWidgetExtension {
-                canvas(MascotEngine.stillPose(
+            if animates || !settled {
+                TimelineView(.animation) { timeline in
+                    let time = timeline.date.timeIntervalSinceReferenceDate
+                    drawing(playback.pose(
+                        at: time, character: spec, motion: motion, heading: tracker.heading(at: time)
+                    ), spec)
+                }
+            } else {
+                drawing(MascotEngine.stillPose(
                     of: MascotLibrary.stateSpec(state, character: spec, motion: motion),
                     clips: motion.clips
                 ), spec)
-            } else {
-                TimelineView(.animation) { timeline in
-                    canvas(playback.pose(
-                        at: timeline.date.timeIntervalSinceReferenceDate,
-                        character: spec,
-                        motion: motion
-                    ), spec)
-                }
             }
         }
         .aspectRatio(1, contentMode: .fit)
         .accessibilityHidden(true)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            if state == .moving { tracker.record(frame, at: Self.now()) }
+        }
         .onChange(of: state) { _, newState in
-            playback = playback.switching(to: newState, at: Self.now(), character: spec, motion: motion)
+            let now = Self.now()
+            playback = playback.switching(
+                to: newState, at: now, character: spec, motion: motion, heading: tracker.heading(at: now)
+            )
+            tracker.reset()
+        }
+        .task(id: animates) {
+            let now = Self.now()
+            playback = playback.resting(
+                !animates, at: now, character: spec, motion: motion, heading: tracker.heading(at: now)
+            )
+            if animates {
+                settled = false
+            } else if !settled {
+                // 先从当前姿势过渡到静态姿势，再撤掉时间轴。减弱动态效果时直接停。
+                if !reduceMotion { try? await Task.sleep(for: .seconds(MascotPlayback.blendDuration)) }
+                if !Task.isCancelled { settled = true }
+            }
         }
     }
 
-    private func canvas(_ pose: MascotPose, _ spec: CharacterSpec) -> some View {
-        let dark = colorScheme == .dark
-        return Canvas { context, size in
-            MascotRenderer.draw(pose, character: spec, dark: dark, in: &context, size: size)
-        }
+    private func drawing(_ pose: MascotPose, _ spec: CharacterSpec) -> some View {
+        MascotDrawing(
+            marks: MascotRenderer.marks(pose, character: spec, dark: colorScheme == .dark), canvas: spec.canvas
+        )
     }
 
     private static func now() -> Double {
