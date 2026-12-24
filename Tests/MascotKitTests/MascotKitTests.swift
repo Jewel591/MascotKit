@@ -404,7 +404,7 @@ private func sameNumbers(_ a: MascotPose, _ b: MascotPose, _ tolerance: Double =
         }
     }
 
-    /// 停到静态姿势与恢复播放都从当前姿势过渡；恢复后接着原来的进度，入场不重播。
+    /// 停到静态姿势与恢复播放都从当前姿势过渡；静止的时间不计入进度，没播完的入场接着播完。
     @Test func restingAndResumingDoNotJump() {
         let start = 500.0
         let playing = MascotPlayback(state: .completed, start: start)
@@ -424,18 +424,39 @@ private func sameNumbers(_ a: MascotPose, _ b: MascotPose, _ tolerance: Double =
         let resume = start + 40
         let resumed = resting.resting(false, at: resume, character: character, motion: motion)
         #expect(sameNumbers(resumed.pose(at: resume, character: character, motion: motion), still))
-        let later = resume + MascotPlayback.blendDuration + 0.05
-        #expect(resumed.pose(at: later, character: character, motion: motion)
-            == playing.pose(at: later, character: character, motion: motion))
+        // 与一次晚开始同样久、从未停下的播放完全相同
+        let shifted = MascotPlayback(state: .completed, start: start + (resume - stop))
+        for later in [MascotPlayback.blendDuration + 0.05, 1.2, 6] {
+            #expect(sameNumbers(
+                resumed.pose(at: resume + later, character: character, motion: motion),
+                shifted.pose(at: resume + later, character: character, motion: motion)
+            ))
+        }
+        let later = resume + 1
         #expect(resumed.resting(false, at: later, character: character, motion: motion) == resumed)
     }
 
-    /// 静止期间换状态仍停着，画新状态的静态姿势。
+    /// 静止期间换状态仍停着，画新状态的静态姿势；恢复时新状态的入场从头播。
     @Test func switchingWhileRestingStaysStill() {
         let resting = MascotPlayback(state: .idle, start: 0).resting(true, at: 1, character: character, motion: motion)
         let failed = resting.switching(to: .failed, at: 5, character: character, motion: motion)
         #expect(failed.isStill)
         #expect(failed.pose(at: 6, character: character, motion: motion).expression == "worried")
+
+        let resumed = resting.switching(to: .completed, at: 5, character: character, motion: motion)
+            .resting(false, at: 60, character: character, motion: motion)
+        #expect(sameNumbers(
+            resumed.pose(at: 61, character: character, motion: motion),
+            MascotPlayback(state: .completed, start: 60).pose(at: 61, character: character, motion: motion)
+        ))
+    }
+
+    /// macOS 上 `Canvas` 每帧都在主线程等上一帧上屏，会拖慢宿主主线程上的其他工作，只看画面发现不了。
+    @Test func drawingAvoidsCanvas() {
+        for view in [_typeName(MascotView.Body.self), _typeName(MascotDrawing.Body.self)] {
+            #expect(view.contains("SwiftUI.") && !view.contains("Canvas"))
+        }
+        #expect(_typeName(MascotView.Body.self).contains("MascotDrawing"))
     }
 
     /// 第二只眼可以单独画；没写时两只眼相同。

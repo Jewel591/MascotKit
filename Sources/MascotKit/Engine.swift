@@ -302,8 +302,9 @@ struct MascotPlayback: Equatable, Sendable {
     var origin: MascotPose?
     /// 从 `origin` 开始过渡的时刻。换状态时等于 `start`；停下与恢复不重置播放进度，只重新过渡
     var blendStart: Double
-    /// 停在静态姿势
-    var isStill = false
+    /// 停到静态姿势的时刻，播放中为空。静止的这段时间不计入播放进度
+    var stoppedAt: Double?
+    var isStill: Bool { stoppedAt != nil }
     /// 自然眨眼与呼吸的时间偏移。每个视图取一个不同的值，同屏多个角色才不会齐刷刷地眨眼；换状态时保持不变。
     var autonomyPhase: Double
 
@@ -348,12 +349,13 @@ struct MascotPlayback: Equatable, Sendable {
     ) -> MascotPlayback {
         guard newState != state else { return self }
         var next = MascotPlayback(state: newState, start: time, autonomyPhase: autonomyPhase)
-        next.isStill = isStill
+        // 静止时换状态，新状态从恢复播放的时刻开始，入场动作不会在静止期间过期
+        if isStill { next.stoppedAt = time }
         next.origin = pose(at: time, character: character, motion: motion, heading: heading)
         return next
     }
 
-    /// 停到静态姿势，或从静态姿势接着播：都从当前姿势过渡，片段进度不重置，入场不重播。
+    /// 停到静态姿势，或从静态姿势接着播：都从当前姿势过渡，片段从停下的进度继续，没播完的入场接着播完。
     func resting(
         _ still: Bool, at time: Double, character: CharacterSpec, motion: MotionSpec,
         heading: MascotEngine.Heading = .none
@@ -362,7 +364,8 @@ struct MascotPlayback: Equatable, Sendable {
         var next = self
         next.origin = pose(at: time, character: character, motion: motion, heading: heading)
         next.blendStart = time
-        next.isStill = still
+        if let stoppedAt { next.start += time - stoppedAt }
+        next.stoppedAt = still ? time : nil
         return next
     }
 }
